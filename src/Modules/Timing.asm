@@ -38,6 +38,7 @@ initialize_timing:
     ; Initialize commutation period to 7.5ms (~1330 erpm)
     mov  Comm_Period4x_L, #00h
     mov  Comm_Period4x_H, #0F0h
+    mov  Comm_Period_Rem, #0            ; Clear the carried averaging remainder
     ret
 
 ;**** **** **** **** **** **** **** **** **** **** **** **** ****
@@ -185,12 +186,47 @@ calc_next_comm_div_8_2_slow:
 
 ; Update Comm_Period4x from 1/4 new commutation period
 calc_next_comm_div_16_4:
+    ; Truncating both divides below separately leaves Comm_Period4x stuck within
+    ; a 16 tick band. Sum up what they discard and carry the remainder into the
+    ; next update (see calc_next_comm_period_fast), so the result is exactly:
+    ;
+    ;   Comm_Period4x + floor((4 * Comm_Period - Comm_Period4x + remainder) / 16)
+    ;
+    ; The sum is biased by 16 to stay positive (always between 1 and 43):
+    ;   4 * (Comm_Period & 3) + remainder + 16 - (Comm_Period4x & 15)
+    mov  A, Temp1                       ; Bits lost by dividing Comm_Period by 4
+    anl  A, #003h
+    rl   A                              ; Scale to sixteenths
+    rl   A
+    add  A, Comm_Period_Rem             ; Add the remainder carried from last time
+    mov  Temp7, A
+    mov  A, Temp3                       ; Subtract bits lost by dividing Comm_Period4x by 16
+    cpl  A
+    anl  A, #00Fh                       ; 15 - (Comm_Period4x & 15)
+    setb C                              ; Add 1 to get 16 - (Comm_Period4x & 15)
+    addc A, Temp7
+    mov  Temp7, A
+    anl  A, #00Fh                       ; Keep the remainder for next time
+    mov  Comm_Period_Rem, A
+    mov  A, Temp7                       ; Temp7 = whole part (0, 1 or 2)
+    swap A
+    anl  A, #00Fh
+    mov  Temp7, A
+
     ; Divide Temp4/3 by 16 and store in Temp5
     Divide_12Bit_By_16 Temp4, Temp3, Temp5
     mov  Temp6, #0
+    inc  Temp5                          ; Remove the bias (16 / 16)
 
     ; Divide Temp2/1 by 4 and store in Temp2/1
     Divide_By_4 Temp2, Temp1, Temp2, Temp1
+
+    mov  A, Temp1                       ; Add the whole part
+    add  A, Temp7
+    mov  Temp1, A
+    clr  A
+    addc A, Temp2
+    mov  Temp2, A
 
 calc_next_comm_average_and_update:
     ; Comm_Period4x = Comm_Period4x - (Comm_Period4x / (16, 8 or 4)) + (Comm_Period / (4, 2 or 1))
@@ -259,30 +295,74 @@ calc_next_comm_15deg_set_min:
 ;**** **** **** **** **** **** **** **** **** **** **** **** ****
 calc_next_comm_period_fast:
     ; Calculate new commutation time
+    ;
+    ; Comm_Period4x = Comm_Period4x + (4 * Comm_Period - Comm_Period4x) / 16
+    ;
+    ; Rounding the two terms separately (Comm_Period4x / 16 and Comm_Period / 4)
+    ; leaves Comm_Period4x unchanged whenever the two truncated results are
+    ; equal, which holds for every Comm_Period4x in a 16 tick band. Reported
+    ; telemetry is 0.75 * Comm_Period4x, so the band is 12 us of e-period.
+    ; Here the error is formed at full precision and the truncated remainder
+    ; is carried into the next update instead.
+    ;
+    ; The error is biased by 2048 so the intermediate stays positive:
+    ;   biased error = 4 * Comm_Period + remainder + 2048 - Comm_Period4x
+    ; Comm_Period4x is below 512 on this path and Comm_Period below 256, so
+    ; the biased error is between 1536 and 3083 and fits the 12 bit divide.
+    ; The bias is removed after the shift as 2048 / 16 = 128.
+
     mov  Temp3, Comm_Period4x_L         ; Comm_Period4x holds the time of 4 commutations
     mov  Temp4, Comm_Period4x_H
 
-    ; Divide by 16 and store in Temp5
-    Divide_12Bit_By_16 Temp4, Temp3, Temp5
+    ; NOTE: Temp2 is assumed to be zero
+    mov  A, Temp1                       ; Multiply this commutation period by 4
+    add  A, Temp1
+    mov  Temp5, A
+    clr  A
+    rlc  A
+    mov  Temp6, A
+    mov  A, Temp5
+    add  A, Temp5
+    mov  Temp5, A
+    mov  A, Temp6
+    rlc  A
+    mov  Temp6, A                       ; Temp6/5: this commutation period * 4
+
+    mov  A, Temp5                       ; Add the remainder carried from last time
+    add  A, Comm_Period_Rem
+    mov  Temp5, A
+    mov  A, Temp6
+    addc A, #008h                       ; Add the bias of 2048 (bit 11) and the carry
+    mov  Temp6, A
 
     clr  C
-    mov  A, Temp3                       ; Subtract a fraction
-    subb A, Temp5
-    mov  Temp3, A
-    mov  A, Temp4
-    subb A, #0
-    mov  Temp4, A
+    mov  A, Temp5                       ; Subtract Comm_Period4x
+    subb A, Temp3
+    mov  Temp5, A
+    mov  A, Temp6
+    subb A, Temp4
+    mov  Temp6, A                       ; Temp6/5: biased error
 
-    ; NOTE: Temp2 is assumed to be zero (approx. Comm_Period4x_H / 4)
-    mov  A, Temp1                       ; Divide by 4
-    rr   A
-    rr   A
-    anl  A, #03Fh
+    mov  A, Temp5                       ; Keep the truncated remainder for next time
+    anl  A, #00Fh
+    mov  Comm_Period_Rem, A
 
-    add  A, Temp3                       ; Add the divided new time
+    ; Divide by 16 and store in Temp6
+    Divide_12Bit_By_16 Temp6, Temp5, Temp6
+
+    mov  A, Temp3                       ; Add the divided error
+    add  A, Temp6
     mov  Temp3, A
     mov  A, Temp4
     addc A, #0
+    mov  Temp4, A
+
+    clr  C
+    mov  A, Temp3                       ; Remove the bias
+    subb A, #080h
+    mov  Temp3, A
+    mov  A, Temp4
+    subb A, #0
     mov  Temp4, A
 
     mov  Comm_Period4x_L, Temp3         ; Store Comm_Period4x
