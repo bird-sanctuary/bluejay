@@ -90,6 +90,7 @@ $(OUTPUT_DIR)/$(1)_$(2)_$(3)_$(4)_$(VERSION).OBJ : $(ASM_SRC) $(ASM_INC)
 	$(eval _DEADTIME	:= $(3))
 	$(eval _PWM_FREQ	:= $(subst 24,0,$(subst 48,1,$(subst 96,2,$(4)))))
 	$$(eval _LST		:= $$(patsubst %.OBJ,%.LST,$$@))
+	$$(eval _LOG		:= $$(patsubst %.OBJ,%.AX51.log,$$@))
 	@mkdir -p $(OUTPUT_DIR)
 	@echo "AX51 : $$@"
 	@$(AX51) $(ASM_SRC) \
@@ -100,7 +101,7 @@ $(OUTPUT_DIR)/$(1)_$(2)_$(3)_$(4)_$(VERSION).OBJ : $(ASM_SRC) $(ASM_INC)
 		"DEFINE(PWM_FREQ=$(_PWM_FREQ)) "\
 		"OBJECT($$@) "\
 		"PRINT($$(_LST)) "\
-		"$(AX51_FLAGS)" > /dev/null 2>&1 || (grep -B 3 -E "\*\*\* (ERROR|WARNING)" $$(_LST); exit 1)
+		"$(AX51_FLAGS)" > $$(_LOG) 2>&1 || (grep -s -B 3 -E "\*\*\* (ERROR|WARNING)" $$(_LST) || cat $$(_LOG); exit 1)
 endef
 
 SINGLE_TARGET_HEX = $(HEX_DIR)/$(LAYOUT)_$(MCU)_$(DEADTIME)_$(PWM)_$(VERSION).hex
@@ -129,14 +130,14 @@ $(OUTPUT_DIR)/%.OMF : $(OUTPUT_DIR)/%.OBJ
 	$(eval MAP := $(OUTPUT_DIR)/$(shell echo $(basename $(notdir $@)).MAP | tr 'a-z' 'A-Z'))
 	@echo "LX51 : linking $< to $@"
 #	Linking should produce exactly 1 warning
-	@$(LX51) "$<" TO "$@" "$(LX51_FLAGS)" > /dev/null 2>&1; \
+	@$(LX51) "$<" TO "$@" "$(LX51_FLAGS)" > $(@:.OMF=.LX51.log) 2>&1; \
 		test $$? -lt 2 && grep -q "1 WARNING" $(MAP) || \
-		(grep -A 3 -E "\*\*\* (ERROR|WARNING)" $(MAP); exit 1)
+		(grep -s -A 3 -E "\*\*\* (ERROR|WARNING)" $(MAP) || cat $(@:.OMF=.LX51.log); exit 1)
 
 $(HEX_DIR)/%.hex : $(OUTPUT_DIR)/%.OMF
 	@mkdir -p $(HEX_DIR)
 	@echo "OHX  : generating hex file $@"
-	@$(OX51) "$<" "HEXFILE ($@)" > /dev/null 2>&1 || (echo "Error: Could not make hex file"; exit 1)
+	@$(OX51) "$<" "HEXFILE ($@)" > $(<:.OMF=.OHX51.log) 2>&1 || (cat $(<:.OMF=.OHX51.log); echo "Error: Could not make hex file"; exit 1)
 
 # Check if most recent commit changes production code (hex output)
 check_commit: $(SINGLE_TARGET_HEX)
