@@ -186,12 +186,47 @@ calc_next_comm_div_8_2_slow:
 
 ; Update Comm_Period4x from 1/4 new commutation period
 calc_next_comm_div_16_4:
+    ; Truncating both divides below separately leaves Comm_Period4x stuck within
+    ; a 16 tick band. Sum up what they discard and carry the remainder into the
+    ; next update (see calc_next_comm_period_fast), so the result is exactly:
+    ;
+    ;   Comm_Period4x + floor((4 * Comm_Period - Comm_Period4x + remainder) / 16)
+    ;
+    ; The sum is biased by 16 to stay positive (always between 1 and 43):
+    ;   4 * (Comm_Period & 3) + remainder + 16 - (Comm_Period4x & 15)
+    mov  A, Temp1                       ; Bits lost by dividing Comm_Period by 4
+    anl  A, #003h
+    rl   A                              ; Scale to sixteenths
+    rl   A
+    add  A, Comm_Period_Rem             ; Add the remainder carried from last time
+    mov  Temp7, A
+    mov  A, Temp3                       ; Subtract bits lost by dividing Comm_Period4x by 16
+    cpl  A
+    anl  A, #00Fh                       ; 15 - (Comm_Period4x & 15)
+    setb C                              ; Add 1 to get 16 - (Comm_Period4x & 15)
+    addc A, Temp7
+    mov  Temp7, A
+    anl  A, #00Fh                       ; Keep the remainder for next time
+    mov  Comm_Period_Rem, A
+    mov  A, Temp7                       ; Temp7 = whole part (0, 1 or 2)
+    swap A
+    anl  A, #00Fh
+    mov  Temp7, A
+
     ; Divide Temp4/3 by 16 and store in Temp5
     Divide_12Bit_By_16 Temp4, Temp3, Temp5
     mov  Temp6, #0
+    inc  Temp5                          ; Remove the bias (16 / 16)
 
     ; Divide Temp2/1 by 4 and store in Temp2/1
     Divide_By_4 Temp2, Temp1, Temp2, Temp1
+
+    mov  A, Temp1                       ; Add the whole part
+    add  A, Temp7
+    mov  Temp1, A
+    clr  A
+    addc A, Temp2
+    mov  Temp2, A
 
 calc_next_comm_average_and_update:
     ; Comm_Period4x = Comm_Period4x - (Comm_Period4x / (16, 8 or 4)) + (Comm_Period / (4, 2 or 1))
