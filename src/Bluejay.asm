@@ -699,7 +699,10 @@ wait_for_start_nonzero:
 
     ; Safety is enabled. Check Flag_Ext_Tele is set
     ; If not set beep and wait again
+    clr  IE_EA                          ; Disable all interrupts
+    call switch_power_off               ; Switch power off in case braking is set
     call beep_safety_no_arm
+    setb IE_EA                          ; Enable all interrupts
     jmp  wait_for_start_loop
 
 
