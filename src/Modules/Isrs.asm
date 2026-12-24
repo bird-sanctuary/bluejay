@@ -290,6 +290,11 @@ t1_int_not_bidir_do_not_boost:
     ; Boost pwm during direct start
     jnb  Flag_Initial_Run_Phase, t1_int_startup_boosted
 
+    ; Do not boost zero throttle, or a stop would not be detected during startup
+    mov  A, Temp4
+    orl  A, Temp5
+    jz   t1_int_startup_boosted
+
     mov  A, Temp5
     jnz  t1_int_stall_boost             ; Already more power than minimum at startup
 
